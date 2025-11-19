@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Pipeline Status - {{ user_alias }}</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .pipeline-item { 
+            border: 1px solid #ddd; 
+            margin: 10px 0; 
+            padding: 15px; 
+            border-radius: 5px;
+            opacity: 0;
+            transform: translateY(20px);
+            transition: opacity 0.3s ease, transform 0.3s ease;
+        }
+        .pipeline-item.loaded {
+            opacity: 1;
+            transform: translateY(0);
+        }
+        .loading-placeholder {
+            height: 60px;
+            background: #f5f5f5;
+            border-radius: 5px;
+            margin: 10px 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #666;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 0.5; }
+            50% { opacity: 1; }
+        }
+        .blocked { background-color: #ffebee; border-color: #f44336; }
+        .attention { background-color: #fff3e0; border-color: #ff9800; }
+        .healthy { background-color: #e8f5e8; border-color: #4caf50; }
+        .pipeline-name { font-weight: bold; font-size: 18px; margin-bottom: 10px; }
+        .pipeline-name a { text-decoration: none; color: #007cba; }
+        .pipeline-name a:hover { text-decoration: underline; }
+        .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+        .status-item { padding: 5px; }
+        .status-label { font-weight: bold; }
+        .back-link { margin-bottom: 20px; }
+        .back-link a { color: #007cba; text-decoration: none; }
+    </style>
+</head>
+<body>
+    <div class="back-link">
+        <a href="/">&larr; Back to Team Search</a>
+    </div>
+    
+    <h1>Pipeline Status for User: {{ user_alias }}</h1>
+    
+    <div id="summary" style="margin: 20px 0; padding: 15px; background: #f5f5f5; border-radius: 5px;">
+        <strong>Summary:</strong> Loading...
+    </div>
+    
+    <div id="pipeline-container"></div>
+    <div id="loading-indicator" class="loading-placeholder">🔍 Loading pipelines...</div>
+    
+    <script>
+        const socket = io();
+        const userAlias = '{{ user_alias }}';
+        const sortBy = '{{ sort_by }}';
+        let currentPage = 1;
+        let hasMore = false;
+        
+        // Start loading pipelines
+        loadPipelines();
+        
+        function loadPipelines(page = 1) {
+            document.getElementById('pipeline-container').innerHTML = '';
+            document.getElementById('loading-indicator').style.display = 'block';
+            currentPage = page;
+            socket.emit('load_pipelines', {user_alias: userAlias, sort_by: sortBy, page: page, page_size: 50});
+        }
+        
+        socket.on('pipeline_loading_started', function() {
+            document.getElementById('loading-indicator').innerHTML = '🔍 Starting pipeline fetch...';
+        });
+        
+        socket.on('pipeline_status', function(data) {
+            document.getElementById('loading-indicator').innerHTML = `🔍 ${data.message}`;
+        });
+        
+        socket.on('pipeline_counts', function(counts) {
+            hasMore = counts.has_more;
+            const summaryHtml = `
+                <strong>Summary:</strong>
+                <a href="/pipelines?user_alias=${userAlias}&sort_by=all" style="text-decoration: none; color: #333;">Total: ${counts.total}</a> | 
+                <a href="/pipelines?user_alias=${userAlias}&sort_by=blocked" style="text-decoration: none; color: #f44336;">Blocked: ${counts.blocked}</a> | 
+                <a href="/pipelines?user_alias=${userAlias}&sort_by=manual" style="text-decoration: none; color: #ff9800;">Manual Approval: ${counts.manual}</a> | 
+                <a href="/pipelines?user_alias=${userAlias}&sort_by=healthy" style="text-decoration: none; color: #4caf50;">Healthy: ${counts.healthy}</a>
+                ${sortBy !== 'all' ? `<span style="margin-left: 20px; font-style: italic;">(Showing: ${getSortLabel(sortBy)} - Page ${counts.page})</span>` : ''}
+            `;
+            document.getElementById('summary').innerHTML = summaryHtml;
+            updatePaginationControls(counts);
+        });
+        
+        function updatePaginationControls(counts) {
+            const startRecord = (currentPage - 1) * 50 + 1;
+            const endRecord = Math.min(currentPage * 50, counts.total_all);
+            
+            let paginationHtml = '<div style="margin: 20px 0; text-align: center;">';
+            paginationHtml += `<div style="margin-bottom: 10px; color: #666;">Showing ${startRecord}-${endRecord} of ${counts.total_all} records</div>`;
+            
+            if (currentPage > 1) {
+                paginationHtml += `<button onclick="loadPipelines(${currentPage - 1})" style="background: #007cba; color: white; padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; margin: 0 5px;">← Previous</button>`;
+            }
+            
+            paginationHtml += `<span style="margin: 0 15px;">Page ${currentPage}</span>`;
+            
+            if (hasMore) {
+                paginationHtml += `<button onclick="loadPipelines(${currentPage + 1})" style="background: #007cba; color: white; padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; margin: 0 5px;">Next →</button>`;
+            }
+            
+            paginationHtml += '</div>';
+            
+            const summaryDiv = document.getElementById('summary');
+            let paginationDiv = document.getElementById('pagination');
+            if (!paginationDiv) {
+                paginationDiv = document.createElement('div');
+                paginationDiv.id = 'pagination';
+                summaryDiv.parentNode.insertBefore(paginationDiv, summaryDiv.nextSibling);
+            }
+            paginationDiv.innerHTML = paginationHtml;
+        }
+        
+        socket.on('pipeline_data', function(pipelineDict) {
+            const pipelineName = Object.keys(pipelineDict)[0];
+            const status = pipelineDict[pipelineName];
+            
+            const statusClass = status.blocked ? 'blocked' : (status.requiresAttention ? 'attention' : 'healthy');
+            
+            const container = document.getElementById('pipeline-container');
+            const pipelineDiv = document.createElement('div');
+            pipelineDiv.className = `pipeline-item ${statusClass}`;
+            pipelineDiv.innerHTML = createPipelineHtml(pipelineName, status);
+            
+            container.appendChild(pipelineDiv);
+            
+            // Trigger animation
+            setTimeout(() => {
+                pipelineDiv.classList.add('loaded');
+            }, 50);
+        });
+        
+        socket.on('pipelines_complete', function() {
+            document.getElementById('loading-indicator').style.display = 'none';
+        });
+        
+        function getSortLabel(sortBy) {
+            const labels = {
+                'blocked': 'Blocked',
+                'manual': 'Manual Approval Required',
+                'blocked_manual': 'Blocked + Manual Approval Required',
+                'healthy': 'Healthy'
+            };
+            return labels[sortBy] || sortBy;
+        }
+        
+        function createPipelineHtml(pipelineName, status) {
+            const statusClass = status.blocked ? 'blocked' : (status.requiresAttention ? 'attention' : 'healthy');
+            const healthStatus = (!status.blocked && !status.disabled && !status.prodBlocked && !status.prodDisabled && !status.requiresAttention && !status.prodRequiresAttention) 
+                ? '<span style="color: #4caf50; margin-left: 10px;">✓ Healthy</span>'
+                : (status.requiresAttention ? '<span style="color: #ff9800; margin-left: 10px;">⚠ Manual Approval Required</span>' : '');
+            
+            const blockedLink = status.blocked 
+                ? `<a href="/analyze/${pipelineName}" style="color: #f44336; text-decoration: underline;">Yes</a>`
+                : '<span style="color: #4caf50">No</span>';
+            
+            return `
+                <div class="pipeline-name">
+                    <a href="https://pipelines.amazon.com/pipelines/${pipelineName}" target="_blank">${pipelineName}</a>
+                    ${healthStatus}
+                </div>
+                <div class="status-grid">
+                    <div class="status-item">
+                        <span class="status-label">Blocked:</span> ${blockedLink}
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Disabled:</span> 
+                        <span style="color: ${status.disabled ? '#f44336' : '#4caf50'}">${status.disabled ? 'Yes' : 'No'}</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Prod Blocked:</span> 
+                        <span style="color: ${status.prodBlocked ? '#f44336' : '#4caf50'}">${status.prodBlocked ? 'Yes' : 'No'}</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Prod Disabled:</span> 
+                        <span style="color: ${status.prodDisabled ? '#f44336' : '#4caf50'}">${status.prodDisabled ? 'Yes' : 'No'}</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Requires Attention:</span> 
+                        <span style="color: ${status.requiresAttention ? '#ff9800' : '#4caf50'}">${status.requiresAttention ? 'Yes' : 'No'}</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Prod Requires Attention:</span> 
+                        <span style="color: ${status.prodRequiresAttention ? '#ff9800' : '#4caf50'}">${status.prodRequiresAttention ? 'Yes' : 'No'}</span>
+                    </div>
+                </div>
+            `;
+        }
+    </script>
+</body>
+</html>

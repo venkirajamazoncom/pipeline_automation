@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Pipeline Analysis - {{ pipeline_name }}</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .back-link { margin-bottom: 20px; }
+        .back-link a { color: #007cba; text-decoration: none; }
+        .pipeline-header { background: #f5f5f5; padding: 20px; border-radius: 5px; margin-bottom: 20px; }
+        .pipeline-type { font-weight: bold; color: #007cba; }
+        .log-container { 
+            position: fixed; bottom: 20px; right: 20px; width: 400px; max-height: 300px; 
+            background: #000; color: #00ff00; padding: 15px; border-radius: 5px; 
+            font-family: monospace; font-size: 12px; overflow-y: auto; z-index: 1000;
+            display: none;
+        }
+        .log-container.show { display: block; }
+        .log-message { margin: 2px 0; }
+        .log-error { color: #ff4444; }
+        .log-success { color: #44ff44; }
+        .log-info { color: #00ff00; }
+        .loader { 
+            display: flex; 
+            flex-direction: column; 
+            align-items: center; 
+            justify-content: center; 
+            padding: 40px; 
+        }
+        .loader-animation {
+            width: 60px;
+            height: 60px;
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #007cba;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+        .loader-dots {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 15px;
+        }
+        .loader-dot {
+            width: 12px;
+            height: 12px;
+            background: #007cba;
+            border-radius: 50%;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+        .loader-dot:nth-child(1) { animation-delay: 0s; }
+        .loader-dot:nth-child(2) { animation-delay: 0.3s; }
+        .loader-dot:nth-child(3) { animation-delay: 0.6s; }
+        .loader-text {
+            color: #007cba;
+            font-size: 16px;
+            font-weight: 500;
+            text-align: center;
+            margin-bottom: 10px;
+        }
+        .loader-subtext {
+            color: #6c757d;
+            font-size: 14px;
+            text-align: center;
+        }
+        @keyframes spin { 
+            0% { transform: rotate(0deg); } 
+            100% { transform: rotate(360deg); } 
+        }
+        @keyframes pulse {
+            0%, 80%, 100% { transform: scale(0.8); opacity: 0.5; }
+            40% { transform: scale(1.2); opacity: 1; }
+        }
+        .report-header { 
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); 
+            color: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; 
+        }
+        .report-header h2 { margin: 0 0 15px 0; font-size: 24px; }
+        .report-summary { display: flex; gap: 20px; flex-wrap: wrap; }
+        .summary-item { background: rgba(255,255,255,0.2); padding: 8px 12px; border-radius: 4px; }
+        
+        .table-container { 
+            background: white; border-radius: 8px; overflow-x: auto; 
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1); margin-bottom: 20px; 
+        }
+        .analysis-table { width: 100%; border-collapse: collapse; min-width: 1200px; }
+        .analysis-table th:nth-child(1) { width: 8%; }  /* Pipeline */
+        .analysis-table th:nth-child(2) { width: 12%; } /* Stack Name */
+        .analysis-table th:nth-child(3) { width: 10%; } /* Status */
+        .analysis-table th:nth-child(4) { width: 8%; }  /* Environment */
+        .analysis-table th:nth-child(5) { width: 8%; }  /* Region */
+        .analysis-table th:nth-child(6) { width: 10%; } /* Account */
+        .analysis-table th:nth-child(7) { width: 19%; } /* Root Cause */
+        .analysis-table th:nth-child(8) { width: 21%; } /* AI Resolution */
+        
+        /* Stage report table specific widths (9 columns) */
+        .stage-report-table td:nth-child(1) { width: 10%; } /* Pipeline */
+        .stage-report-table td:nth-child(2) { width: 10%; } /* Stage Name */
+        .stage-report-table td:nth-child(3) { width: 8%; }  /* Stage Type */
+        .stage-report-table td:nth-child(4) { width: 6%; }  /* Status */
+        .stage-report-table td:nth-child(5) { width: 12%; } /* Failure Reason */
+        .stage-report-table td:nth-child(6) { width: 18%; } /* Error Logs */
+        .stage-report-table td:nth-child(7) { width: 6%; }  /* Build URL */
+        .stage-report-table td:nth-child(8) { width: 6%; }  /* Log URL */
+        .stage-report-table td:nth-child(9) { width: 18%; } /* AI Resolution */
+        .analysis-table th { 
+            background: #f8f9fa; padding: 15px 12px; text-align: left; 
+            font-weight: 600; border-bottom: 2px solid #dee2e6; 
+            position: relative; cursor: move; user-select: none;
+        }
+        .resize-handle { 
+            position: absolute; right: -2px; top: 0; width: 4px; height: 100%; 
+            cursor: col-resize; background: rgba(0,123,186,0.3); z-index: 10;
+        }
+        .resize-handle:hover { background: #007cba; }
+        .dragging { opacity: 0.5; }
+        .drop-indicator { border-left: 3px solid #007cba; }
+        .analysis-table td { padding: 12px; border-bottom: 1px solid #dee2e6; vertical-align: top; }
+        .stack-row:hover { background: #f8f9fa; }
+        
+        .status-badge { 
+            display: inline-block; padding: 4px 8px; border-radius: 4px; 
+            font-size: 12px; font-weight: bold; color: white; background: #dc3545; 
+        }
+        .env-badge { 
+            display: inline-block; padding: 4px 8px; border-radius: 4px; 
+            font-size: 12px; font-weight: bold; color: white; 
+        }
+        
+        .expandable-content { 
+            max-width: 300px; 
+            position: relative;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+        }
+        .content-preview, .content-full { 
+            line-height: 1.4; 
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+        }
+        .content-full {
+            position: relative;
+            z-index: 1000;
+            background: white;
+            border: 1px solid #ddd;
+            padding: 10px;
+            border-radius: 4px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .expand-btn { 
+            background: #007cba; color: white; border: none; padding: 2px 6px; 
+            border-radius: 3px; font-size: 11px; cursor: pointer; margin-top: 5px; 
+        }
+        .expand-btn:hover { background: #005a8b; }
+        
+        .report-footer { 
+            background: #f8f9fa; padding: 20px; border-radius: 8px; 
+            display: flex; justify-content: space-between; align-items: center; 
+        }
+        .success-message { color: #198754; font-weight: 500; }
+        .report-actions { display: flex; gap: 10px; }
+        .btn { padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+        .btn-primary { background: #007cba; color: white; }
+        .btn-secondary { background: #6c757d; color: white; }
+        .btn:hover { opacity: 0.9; }
+        .credential-prompt { 
+            background: #fff3e0; padding: 20px; border-radius: 5px; margin: 20px 0; 
+            border-left: 4px solid #ff9800;
+        }
+        .credential-input { width: 300px; padding: 8px; margin: 10px 0; }
+        .btn { background: #007cba; color: white; padding: 10px 20px; border: none; border-radius: 3px; cursor: pointer; }
+        .btn:hover { background: #005a8b; }
+    </style>
+</head>
+<body>
+    <div class="back-link">
+        <a href="javascript:history.back()">&larr; Back to Pipeline List</a>
+    </div>
+    
+    <div class="pipeline-header">
+        <h1>Pipeline Failure Analysis Report</h1>
+        <div><strong>Pipeline:</strong> {{ pipeline_name }}</div>
+    </div>
+    
+    <div id="loading" class="loader">
+        <div class="loader-animation"></div>
+        <div class="loader-dots">
+            <div class="loader-dot"></div>
+            <div class="loader-dot"></div>
+            <div class="loader-dot"></div>
+        </div>
+        <div class="loader-text">🔍 Analyzing Pipeline Failure</div>
+        <div class="loader-subtext">Please wait while we examine your pipeline...</div>
+    </div>
+    
+    <div id="results" style="display: none;"></div>
+    
+    <div id="credential-prompt" class="credential-prompt" style="display: none;">
+        <h3>Credential Issue Detected</h3>
+        <p>Failed to authenticate with the current role. Please provide a new role:</p>
+        <div>
+            <strong>Account:</strong> <span id="cred-account"></span><br>
+            <strong>Region:</strong> <span id="cred-region"></span><br>
+            <strong>Current Role:</strong> <span id="cred-current-role"></span>
+        </div>
+        <input type="text" id="new-role" class="credential-input" placeholder="Enter new role name">
+        <br>
+        <button class="btn" onclick="retryWithNewRole()">Retry with New Role</button>
+        <button class="btn" onclick="useDefaultRole()">Use Default Role</button>
+    </div>
+    
+    <div id="log-container" class="log-container">
+        <div style="text-align: right; margin-bottom: 10px;">
+            <button onclick="toggleLogs()" style="background: none; border: none; color: #00ff00; cursor: pointer;">×</button>
+        </div>
+        <div id="log-messages"></div>
+    </div>
+
+    <script>
+        const socket = io();
+        let currentPipeline = '{{ pipeline_name }}';
+        
+        // Show logs when analysis starts
+        document.getElementById('log-container').classList.add('show');
+        
+        // Start analysis when page loads
+        socket.emit('start_analysis', {pipeline_name: currentPipeline});
+        
+        socket.on('log_message', function(data) {
+            const logMessages = document.getElementById('log-messages');
+            const logDiv = document.createElement('div');
+            logDiv.className = `log-message log-${data.type}`;
+            logDiv.textContent = `[${new Date().toLocaleTimeString()}] ${data.message}`;
+            logMessages.appendChild(logDiv);
+            logMessages.scrollTop = logMessages.scrollHeight;
+        });
+        
+        socket.on('credential_prompt', function(data) {
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('cred-account').textContent = data.account;
+            document.getElementById('cred-region').textContent = data.region;
+            document.getElementById('cred-current-role').textContent = data.current_role;
+            document.getElementById('credential-prompt').style.display = 'block';
+        });
+        
+        socket.on('analysis_complete', function(data) {
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('credential-prompt').style.display = 'none';
+            
+            // Hide socket logs when analysis is complete
+            document.getElementById('log-container').classList.remove('show');
+            
+            const resultsDiv = document.getElementById('results');
+            
+            if (data.error) {
+                resultsDiv.innerHTML = `<div class="error">❌ <strong>Error:</strong> ${data.error}</div>`;
+            } else if (data.message) {
+                let messageHtml = `<div class="message">ℹ️ ${data.message}</div>`;
+                
+                // Add failed stages table if available
+                if (data.failed_stages && data.failed_stages.length > 0) {
+                    messageHtml += `
+                        <div class="failed-stages-table" style="margin-top: 20px;">
+                            <h4>Failed Stages Details:</h4>
+                            <table style="width: 100%; border-collapse: collapse; margin-top: 10px;">
+                                <thead>
+                                    <tr style="background-color: #f8f9fa;">
+                                        <th style="border: 1px solid #dee2e6; padding: 8px; text-align: left;">Stage</th>
+                                        <th style="border: 1px solid #dee2e6; padding: 8px; text-align: left;">Region</th>
+                                        <th style="border: 1px solid #dee2e6; padding: 8px; text-align: left;">Workflow</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${data.failed_stages.map(stage => `
+                                        <tr>
+                                            <td style="border: 1px solid #dee2e6; padding: 8px;">${stage.stage}</td>
+                                            <td style="border: 1px solid #dee2e6; padding: 8px;">${stage.region}</td>
+                                            <td style="border: 1px solid #dee2e6; padding: 8px;">${stage.workflow_name}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    `;
+                }
+                
+                resultsDiv.innerHTML = messageHtml;
+            } else if (data.stage_reports && data.stage_reports.length > 0) {
+                // Handle stage analysis results
+                resultsDiv.innerHTML = createStageReportTable(data);
+            } else if (data.stack_reports && data.stack_reports.length > 0) {
+                let tableHtml = `
+                    <div class="report-header">
+                        <h2>📊 Stack Failure Analysis Report</h2>
+                        <div class="report-summary">
+                            <span class="summary-item">🔍 <strong>${data.stack_reports.length}</strong> Failed Stacks Found</span>
+                            <span class="summary-item">🏗️ Pipeline: <strong>${data.pipeline_name}</strong></span>
+                            <span class="summary-item">⚙️ Type: <strong>${data.pipeline_type}</strong></span>
+                        </div>
+                    </div>
+                    
+                    <div class="table-container">
+                        <table class="analysis-table">
+                            <thead>
+                                <tr id="header-row">
+                                    <th>🏗️ Pipeline</th>
+                                    <th>📦 Stack Name</th>
+                                    <th>⚠️ Status</th>
+                                    <th>🌍 Environment</th>
+                                    <th>🌐 Region</th>
+                                    <th>🏦 Account</th>
+                                    <th>🔍 Root Cause</th>
+                                    <th>💡 AI Resolution</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                `;
+                
+                data.stack_reports.forEach(report => {
+                    const statusIcon = getStatusIcon(report.status);
+                    const envColor = getEnvironmentColor(report.environment);
+                    
+                    tableHtml += `
+                        <tr class="stack-row">
+                            <td class="pipeline-cell">
+                                <a href="https://pipelines.amazon.com/pipelines/${report.pipeline}" target="_blank" style="color: #007cba; text-decoration: none;">${report.pipeline}</a>
+                            </td>
+                            <td class="stack-name-cell">
+                                <div class="stack-name">${report.stack_name}</div>
+                            </td>
+                            <td class="status-cell">
+                                <span class="status-badge status-failed">${statusIcon} ${report.status}</span>
+                            </td>
+                            <td class="environment-cell">
+                                <span class="env-badge" style="background-color: ${envColor}">${report.environment}</span>
+                            </td>
+                            <td class="region-cell">${report.region}</td>
+                            <td class="account-cell">${formatAccountNumber(report.account)}</td>
+                            <td class="root-cause-cell">
+                                <div class="expandable-content">
+                                    <div class="content-preview">${truncateText(report.root_cause, 100)}</div>
+                                    <div class="content-full" style="display: none;">${report.root_cause}</div>
+                                    ${(report.root_cause && report.root_cause.length > 100) ? '<button class="expand-btn" onclick="toggleContent(this)">Show More</button>' : ''}
+                                </div>
+                            </td>
+                            <td class="resolution-cell">
+                                <div class="expandable-content">
+                                    <div class="content-preview">${truncateText(report.resolution, 100)}</div>
+                                    <div class="content-full" style="display: none;">${report.resolution}</div>
+                                    ${report.resolution.length > 100 ? '<button class="expand-btn" onclick="toggleContent(this)">Show More</button>' : ''}
+                                </div>
+                            </td>
+                        </tr>
+                    `;
+                });
+                
+                tableHtml += `
+                        </tbody>
+                    </table>
+                    </div>
+                    
+                    <div class="report-footer">
+                        <div class="success-message">
+                            ✅ <strong>Excel Report Generated:</strong> ${data.pipeline_name}_stack_report.xlsx saved to current directory
+                        </div>
+                        <div class="report-actions">
+                            <button class="btn btn-primary" onclick="window.print()">🖨️ Print Report</button>
+                            <button class="btn btn-secondary" onclick="toggleLogs()">📋 Show Logs</button>
+                        </div>
+                    </div>
+                `;
+                
+                resultsDiv.innerHTML = tableHtml;
+                initTableFeatures(); // Initialize drag and resize after table is created
+            } else {
+                resultsDiv.innerHTML = `<div class="message">ℹ️ No failed stacks found for this pipeline.</div>`;
+            }
+            
+            resultsDiv.style.display = 'block';
+        });
+        
+        function formatAccountNumber(account) {
+            // Ensure account number is always 12 digits with leading zeros
+            return String(account).padStart(12, '0');
+        }
+        
+        function getStatusIcon(status) {
+            if (status.includes('FAILED')) return '❌';
+            if (status.includes('ROLLBACK')) return '🔄';
+            return '⚠️';
+        }
+        
+        function getEnvironmentColor(environment) {
+            const colors = {
+                'PROD': '#dc3545',
+                'BETA': '#fd7e14', 
+                'GAMMA': '#6f42c1',
+                'ALPHA': '#20c997',
+                'DEV': '#0dcaf0',
+                'TEST': '#198754'
+            };
+            return colors[environment] || '#6c757d';
+        }
+        
+        function truncateText(text, maxLength) {
+            if (!text) return '';
+            return text.length > maxLength ? text.substring(0, maxLength) + '...' : text;
+        }
+        
+        function toggleContent(button) {
+            const container = button.parentElement;
+            const preview = container.querySelector('.content-preview');
+            const full = container.querySelector('.content-full');
+            
+            if (full.style.display === 'none') {
+                preview.style.display = 'none';
+                full.style.display = 'block';
+                button.textContent = 'Show Less';
+            } else {
+                preview.style.display = 'block';
+                full.style.display = 'none';
+                button.textContent = 'Show More';
+            }
+        }
+        
+        function retryWithNewRole() {
+            const newRole = document.getElementById('new-role').value.trim();
+            if (!newRole) {
+                alert('Please enter a role name');
+                return;
+            }
+            
+            document.getElementById('credential-prompt').style.display = 'none';
+            document.getElementById('loading').style.display = 'block';
+            document.getElementById('log-container').classList.add('show');
+            
+            socket.emit('retry_with_role', {
+                pipeline_name: currentPipeline,
+                new_role: newRole
+            });
+        }
+        
+        function useDefaultRole() {
+            document.getElementById('new-role').value = 'IibsAdminAccess-DO-NOT-DELETE';
+            retryWithNewRole();
+        }
+        
+        function toggleLogs() {
+            document.getElementById('log-container').classList.toggle('show');
+        }
+        
+        function createStageReportTable(data) {
+            let tableHtml = `
+                <div class="report-header">
+                    <h2>📊 Pipeline Stage Analysis Report</h2>
+                    <div class="report-summary">
+                        <span class="summary-item">🔍 <strong>${data.stage_reports.length}</strong> Failed Stages Found</span>
+                        <span class="summary-item">🏗️ Pipeline: <strong>${data.pipeline_name}</strong></span>
+                        <span class="summary-item">⚙️ Type: <strong>${data.pipeline_type}</strong></span>
+                    </div>
+                </div>
+                
+                <div class="table-container">
+                    <table class="analysis-table stage-report-table">
+                        <thead>
+                            <tr>
+                                <th>🏗️ Pipeline</th>
+                                <th>📦 Stage Name</th>
+                                <th>🔧 Stage Type</th>
+                                <th>⚠️ Status</th>
+                                <th>🔍 Failure Reason</th>
+                                <th>📋 Error Logs</th>
+                                <th>🔗 Build URL</th>
+                                <th>📄 Log URL</th>
+                                <th>💡 AI Resolution</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+            `;
+            
+            data.stage_reports.forEach(report => {
+                tableHtml += `
+                    <tr class="stack-row">
+                        <td><a href="https://pipelines.amazon.com/pipelines/${report.pipeline}" target="_blank" style="color: #007cba; text-decoration: none;">${report.pipeline}</a></td>
+                        <td><strong>${report.stage_name}</strong></td>
+                        <td><span class="stage-type">${report.stage_type}</span></td>
+                        <td><span class="status-badge">${report.status}</span></td>
+                        <td>
+                            <div class="expandable-content">
+                                <div class="content-preview">${truncateText(report.failure_reason || 'No failure reason available', 100)}</div>
+                                <div class="content-full" style="display: none;">${report.failure_reason || 'No failure reason available'}</div>
+                                ${(report.failure_reason && report.failure_reason.length > 100) ? '<button class="expand-btn" onclick="toggleContent(this)">Show More</button>' : ''}
+                            </div>
+                        </td>
+                        <td>
+                            <div class="expandable-content">
+                                <div class="content-preview">${truncateText(report.error_logs || 'No error logs available', 80)}</div>
+                                <div class="content-full" style="display: none;">${report.error_logs || 'No error logs available'}</div>
+                                ${(report.error_logs && report.error_logs.length > 80) ? '<button class="expand-btn" onclick="toggleContent(this)">Show More</button>' : ''}
+                            </div>
+                        </td>
+                        <td>${report.build_url ? `<a href="${report.build_url}" target="_blank" style="color: #007cba;">View Build</a>` : 'N/A'}</td>
+                        <td>${report.log_url ? `<a href="${report.log_url}" target="_blank" style="color: #007cba;">View Logs</a>` : 'N/A'}</td>
+                        <td>
+                            <div class="expandable-content">
+                                <div class="content-preview">${truncateText(report.resolution || 'No resolution available', 100)}</div>
+                                <div class="content-full" style="display: none;">${report.resolution || 'No resolution available'}</div>
+                                ${(report.resolution && report.resolution.length > 100) ? '<button class="expand-btn" onclick="toggleContent(this)">Show More</button>' : ''}
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            });
+            
+            tableHtml += `
+                </tbody>
+                </table>
+                </div>
+                
+                <div class="report-footer">
+                    <div class="success-message">
+                        ✅ <strong>Stage Analysis Complete:</strong> ${data.stage_reports.length} failed stages analyzed
+                    </div>
+                    <div class="report-actions">
+                        <button class="btn btn-primary" onclick="window.print()">🖨️ Print Report</button>
+                        <button class="btn btn-secondary" onclick="toggleLogs()">📋 Show Logs</button>
+                    </div>
+                </div>
+            `;
+            return tableHtml;
+        }
+        
+        // Column functionality - called after table is created
+        function initTableFeatures() {
+            const table = document.querySelector('.analysis-table');
+            if (!table) return;
+            
+            let isResizing = false, dragSrcEl = null;
+            
+            // Add resize handles first
+            table.querySelectorAll('th').forEach(th => {
+                if (!th.querySelector('.resize-handle')) {
+                    const handle = document.createElement('div');
+                    handle.className = 'resize-handle';
+                    th.appendChild(handle);
+                }
+            });
+            
+            // Resize functionality - attach to handles directly
+            table.querySelectorAll('.resize-handle').forEach(handle => {
+                handle.addEventListener('mousedown', function(e) {
+                    isResizing = true;
+                    const th = this.parentElement;
+                    const startX = e.clientX;
+                    const startWidth = th.offsetWidth;
+                    
+                    document.body.style.cursor = 'col-resize';
+                    
+                    function doResize(e) {
+                        const newWidth = startWidth + (e.clientX - startX);
+                        if (newWidth > 50) {
+                            th.style.width = newWidth + 'px';
+                        }
+                    }
+                    
+                    function stopResize() {
+                        isResizing = false;
+                        document.body.style.cursor = '';
+                        document.removeEventListener('mousemove', doResize);
+                        document.removeEventListener('mouseup', stopResize);
+                    }
+                    
+                    document.addEventListener('mousemove', doResize);
+                    document.addEventListener('mouseup', stopResize);
+                    e.preventDefault();
+                    e.stopPropagation();
+                });
+            });
+            
+            // Drag functionality
+            table.querySelectorAll('th').forEach((header, index) => {
+                header.draggable = true;
+                header.dataset.col = index;
+                
+                header.addEventListener('dragstart', function(e) {
+                    if (isResizing) return false;
+                    dragSrcEl = this;
+                    this.classList.add('dragging');
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/html', this.outerHTML);
+                });
+                
+                header.addEventListener('dragover', function(e) {
+                    e.preventDefault();
+                    this.classList.add('drop-indicator');
+                });
+                
+                header.addEventListener('dragleave', function() {
+                    this.classList.remove('drop-indicator');
+                });
+                
+                header.addEventListener('drop', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (dragSrcEl !== this) {
+                        const srcIndex = Array.from(this.parentNode.children).indexOf(dragSrcEl);
+                        const destIndex = Array.from(this.parentNode.children).indexOf(this);
+                        swapColumns(srcIndex, destIndex);
+                    }
+                    this.classList.remove('drop-indicator');
+                });
+                
+                header.addEventListener('dragend', function() {
+                    this.classList.remove('dragging');
+                    table.querySelectorAll('th').forEach(h => h.classList.remove('drop-indicator'));
+                });
+            });
+            
+            function swapColumns(srcIndex, destIndex) {
+                const rows = table.querySelectorAll('tr');
+                rows.forEach(row => {
+                    const cells = Array.from(row.children);
+                    if (cells[srcIndex] && cells[destIndex]) {
+                        const srcCell = cells[srcIndex];
+                        const destCell = cells[destIndex];
+                        if (srcIndex < destIndex) {
+                            row.insertBefore(srcCell, destCell.nextSibling);
+                        } else {
+                            row.insertBefore(srcCell, destCell);
+                        }
+                    }
+                });
+            }
+        }
+    </script>
+</body>
+</html>
